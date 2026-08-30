@@ -23,11 +23,15 @@
     letter-spacing:2px;cursor:pointer;font-family:inherit;text-transform:uppercase}
   .btn:active{background:rgba(255,43,43,.22)}
   .btn.live{background:rgba(255,43,43,.28);box-shadow:0 0 18px rgba(255,43,43,.45)}
+  #stats{position:fixed;top:14px;right:16px;text-align:right;
+    font-size:10px;line-height:1.6;letter-spacing:1px;opacity:.4}
+  #stats span{display:block}
 </style>
 </head>
 <body>
 <canvas id="face"></canvas>
 <div id="hud">ULTRON</div>
+<div id="stats"></div>
 <div id="says"></div>
 <div id="bar">
   <button class="btn" id="mic">Falar</button>
@@ -39,12 +43,14 @@
 const CFG = {
   // Cole aqui a URL do seu Worker depois do deploy, ex:
   // 'https://ultron.SEU-USUARIO.workers.dev'
-  API_URL : 'https://ultron.pedropereirasoares16.workers.dev',
+  API_URL : 'https://ultron.SEU-USUARIO.workers.dev',
   RED     : '#ff2b2b',
   VOICE   : /pt-BR/i,      // filtro da voz TTS
   PITCH   : 0.85,          // grave = mais mordomo
   RATE    : 0.98,
-  WAKES   : ['ei ultron','ola ultron','olá ultron','ultron']
+  WAKES   : ['ei ultron','ola ultron','olá ultron','ultron'],
+  AGENT_URL : 'http://localhost:5057/stats',   // agente Python local
+  AGENT_POLL_MS : 4000                          // frequência de atualização
 };
 
 /* ============ CANVAS ============ */
@@ -215,6 +221,50 @@ function speak(text){
   });
 }
 
+/* ============ MONITORAMENTO DO PC ============ */
+const statsEl = document.getElementById('stats');
+let lastStats = null;      // último JSON cru vindo do agente
+let statsText = '';        // resumo em texto pra mandar como contexto pro Gemini
+let statsOk = false;
+
+function fmtTemp(t){ return (t===null || t===undefined) ? '--' : `${t.toFixed(0)}°C`; }
+
+function renderStatsHud(s){
+  statsEl.innerHTML =
+    `<span>CPU ${s.cpu.percent.toFixed(0)}% · ${fmtTemp(s.cpu.temp_c)}</span>` +
+    `<span>RAM ${s.ram.percent.toFixed(0)}% (${s.ram.used_gb}/${s.ram.total_gb}GB)</span>` +
+    `<span>DISCO ${s.disk.percent.toFixed(0)}%</span>` +
+    (s.gpu.temp_c!=null ? `<span>GPU ${fmtTemp(s.gpu.temp_c)}</span>` : '');
+}
+
+function buildStatsText(s){
+  const parts = [
+    `CPU em ${s.cpu.percent.toFixed(0)}%` + (s.cpu.temp_c!=null ? ` a ${fmtTemp(s.cpu.temp_c)}` : ' (temperatura indisponível)'),
+    `RAM em ${s.ram.percent.toFixed(0)}% (${s.ram.used_gb}GB de ${s.ram.total_gb}GB usados)`,
+    `Disco em ${s.disk.percent.toFixed(0)}%`
+  ];
+  if (s.gpu.temp_c!=null) parts.push(`GPU a ${fmtTemp(s.gpu.temp_c)}`);
+  if (s.battery.percent!=null) parts.push(`Bateria em ${s.battery.percent.toFixed(0)}%${s.battery.plugged?' (carregando)':''}`);
+  return parts.join(', ') + '.';
+}
+
+async function pollStats(){
+  try{
+    const r = await fetch(CFG.AGENT_URL);
+    const s = await r.json();
+    lastStats = s; statsOk = true;
+    renderStatsHud(s);
+    statsText = buildStatsText(s);
+  }catch(e){
+    statsOk = false;
+    statsEl.innerHTML = '<span style="opacity:.6">agente offline</span>';
+  }
+}
+if (CFG.AGENT_URL){
+  pollStats();
+  setInterval(pollStats, CFG.AGENT_POLL_MS);
+}
+
 /* ============ CÉREBRO ============ */
 async function think(msg){
   setMode('thinking');
@@ -225,7 +275,11 @@ async function think(msg){
   try{
     const r = await fetch(CFG.API_URL,{
       method:'POST', headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({ message: msg })
+      body: JSON.stringify({
+        message: msg,
+        // manda o resumo do PC como contexto; o Gemini só usa se for relevante
+        context: statsOk ? `Dados atuais do PC do usuário: ${statsText}` : ''
+      })
     });
     const d = await r.json();
     return d.reply || d.response || d.text || 'Sem resposta, Senhor.';
