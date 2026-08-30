@@ -1,0 +1,367 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<title>Ultron</title>
+<style>
+  *{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{height:100%;background:#000;overflow:hidden;
+    font-family:'SF Mono',Menlo,Consolas,monospace;color:#ff2b2b;user-select:none}
+  #face{display:block;width:100vw;height:100vh}
+  #hud{position:fixed;top:14px;left:0;right:0;text-align:center;
+    font-size:11px;letter-spacing:3px;opacity:.35;text-transform:uppercase}
+  #says{position:fixed;bottom:70px;left:0;right:0;text-align:center;
+    font-size:14px;line-height:1.5;padding:0 28px;opacity:0;
+    transition:opacity .35s;max-height:30vh;overflow:hidden}
+  #says.on{opacity:.85}
+  #bar{position:fixed;bottom:22px;left:0;right:0;display:flex;
+    justify-content:center;gap:14px}
+  .btn{border:1px solid rgba(255,43,43,.35);background:rgba(255,43,43,.06);
+    color:#ff2b2b;padding:9px 20px;border-radius:22px;font-size:11px;
+    letter-spacing:2px;cursor:pointer;font-family:inherit;text-transform:uppercase}
+  .btn:active{background:rgba(255,43,43,.22)}
+  .btn.live{background:rgba(255,43,43,.28);box-shadow:0 0 18px rgba(255,43,43,.45)}
+  #stats{position:fixed;top:14px;right:16px;text-align:right;
+    font-size:10px;line-height:1.6;letter-spacing:1px;opacity:.4}
+  #stats span{display:block}
+</style>
+</head>
+<body>
+<canvas id="face"></canvas>
+<div id="hud">ULTRON</div>
+<div id="stats"></div>
+<div id="says"></div>
+<div id="bar">
+  <button class="btn" id="mic">Falar</button>
+  <button class="btn" id="wake">Wake: OFF</button>
+</div>
+
+<script>
+/* ============ CONFIGURAÇÃO ============ */
+const CFG = {
+  // Cole aqui a URL do seu Worker depois do deploy, ex:
+  // 'https://ultron.SEU-USUARIO.workers.dev'
+  API_URL : 'https://ultron.SEU-USUARIO.workers.dev',
+  RED     : '#ff2b2b',
+  VOICE   : /pt-BR/i,      // filtro da voz TTS
+  PITCH   : 0.85,          // grave = mais mordomo
+  RATE    : 0.98,
+  WAKES   : ['ei ultron','ola ultron','olá ultron','ultron'],
+  AGENT_URL : 'http://localhost:5057/stats',   // agente Python local
+  AGENT_POLL_MS : 4000                          // frequência de atualização
+};
+
+/* ============ CANVAS ============ */
+const cv = document.getElementById('face'), ctx = cv.getContext('2d');
+let W,H,DPR;
+function resize(){
+  DPR = Math.min(devicePixelRatio||1, 2);
+  W = innerWidth; H = innerHeight;
+  cv.width = W*DPR; cv.height = H*DPR;
+  cv.style.width = W+'px'; cv.style.height = H+'px';
+  ctx.setTransform(DPR,0,0,DPR,0,0);
+}
+addEventListener('resize', resize); resize();
+
+/* ============ ESTADO ============ */
+const S = {
+  mode:'idle', blink:0, gx:0, gy:0, tx:0, ty:0,
+  squint:0, energy:0, t:0, lastAct:Date.now(), sleepy:0
+};
+function setMode(m){ S.mode = m; S.lastAct = Date.now(); }
+
+/* ============ DESENHO ============ */
+function rr(x,y,w,h,r){
+  r = Math.min(r, w/2, h/2);
+  ctx.beginPath();
+  ctx.moveTo(x+r,y);
+  ctx.arcTo(x+w,y,x+w,y+h,r);
+  ctx.arcTo(x+w,y+h,x,y+h,r);
+  ctx.arcTo(x,y+h,x,y,r);
+  ctx.arcTo(x,y,x+w,y,r);
+  ctx.closePath();
+}
+
+function draw(){
+  S.t += 0.016;
+  ctx.clearRect(0,0,W,H);
+
+  // easing do olhar
+  S.gx += (S.tx - S.gx)*0.08;
+  S.gy += (S.ty - S.gy)*0.08;
+
+  const base = Math.min(W,H);
+  const ew = base*0.17, eh = base*0.26, gap = base*0.13;
+  const cy = H*0.46;
+
+  // respiração + pulso conforme o modo
+  let pulse = 1 + Math.sin(S.t*1.6)*0.015;
+  if (S.mode==='listening') pulse = 1 + Math.sin(S.t*7)*0.06;
+  if (S.mode==='speaking')  pulse = 1 + S.energy*0.16;
+
+  // abertura vertical
+  let open = 1 - S.blink;
+  if (S.mode==='thinking') open *= 0.72;
+  if (S.mode==='speaking') open *= 0.80;
+  open *= (1 - S.sleepy*0.55);
+  open = Math.max(open, 0.03);
+
+  const glow = S.mode==='listening' ? 70 : S.mode==='speaking' ? 55 : 38;
+
+  [-1,1].forEach(side=>{
+    const cx = W/2 + side*(gap+ew/2) + S.gx;
+    const h  = eh*open*pulse;
+    const y  = cy - h/2 + S.gy;
+
+    ctx.save();
+    ctx.shadowBlur = glow; ctx.shadowColor = CFG.RED;
+    ctx.fillStyle = CFG.RED;
+    rr(cx-ew/2, y, ew, h, ew*0.42);
+    ctx.fill();
+
+    // brilho de vida
+    ctx.shadowBlur = 0;
+    ctx.globalAlpha = 0.55;
+    ctx.fillStyle = '#fff';
+    rr(cx-ew*0.22, y+h*0.16, ew*0.20, Math.max(h*0.16,2), 6);
+    ctx.fill();
+    ctx.restore();
+  });
+
+  if (S.mode==='thinking') dots(cy + eh*0.85);
+  if (S.mode==='speaking') wave(cy + eh*0.85);
+  requestAnimationFrame(draw);
+}
+
+function dots(y){
+  for(let i=0;i<3;i++){
+    const a = 0.25 + 0.75*Math.max(0, Math.sin(S.t*4 - i*0.7));
+    ctx.globalAlpha = a; ctx.fillStyle = CFG.RED;
+    ctx.beginPath(); ctx.arc(W/2 + (i-1)*22, y, 5, 0, 7); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+}
+
+function wave(y){
+  ctx.strokeStyle = CFG.RED; ctx.lineWidth = 2.5;
+  ctx.globalAlpha = 0.7; ctx.beginPath();
+  for(let i=0;i<=60;i++){
+    const x = W/2 - 120 + i*4;
+    const amp = 16*S.energy*Math.sin(i*0.35 + S.t*9);
+    i ? ctx.lineTo(x, y+amp) : ctx.moveTo(x, y+amp);
+  }
+  ctx.stroke(); ctx.globalAlpha = 1;
+}
+draw();
+
+/* ============ VIDA PRÓPRIA ============ */
+function blink(dur=150){
+  const t0 = performance.now();
+  (function step(n){
+    const p = Math.min((n-t0)/dur, 1);
+    S.blink = Math.sin(p*Math.PI);
+    if(p<1) requestAnimationFrame(step); else S.blink = 0;
+  })(t0);
+}
+(function loopBlink(){
+  setTimeout(()=>{
+    if(S.mode!=='listening') blink();
+    if(Math.random()<0.18) setTimeout(()=>blink(120), 220); // piscada dupla
+    loopBlink();
+  }, 2600 + Math.random()*3800);
+})();
+
+setInterval(()=>{                       // olhar vagando
+  if(S.mode==='idle'){
+    S.tx = (Math.random()-0.5)*44;
+    S.ty = (Math.random()-0.5)*22;
+  } else { S.tx = 0; S.ty = 0; }
+}, 2400);
+
+setInterval(()=>{                       // sonolência após 2 min
+  const idleFor = (Date.now()-S.lastAct)/1000;
+  S.sleepy = S.mode==='idle' && idleFor>120 ? Math.min((idleFor-120)/60,1) : 0;
+}, 1000);
+
+// toque = cutucão
+addEventListener('pointerdown', e=>{
+  S.lastAct = Date.now(); S.sleepy = 0;
+  S.tx = (e.clientX - W/2)/W*70;
+  S.ty = (e.clientY - H/2)/H*40;
+  blink(110);
+});
+
+// tela cheia no primeiro toque (precisa de gesto do usuário; navegador exige)
+let fsRequested = false;
+addEventListener('pointerdown', ()=>{
+  if(fsRequested) return;
+  fsRequested = true;
+  const el = document.documentElement;
+  const req = el.requestFullscreen || el.webkitRequestFullscreen;
+  if(req) req.call(el).catch(()=>{ fsRequested = false; });
+}, { once:false });
+
+/* ============ FALA (TTS) ============ */
+let voice = null;
+function pickVoice(){
+  const vs = speechSynthesis.getVoices();
+  voice = vs.find(v=>CFG.VOICE.test(v.lang) && /male|masculin|Daniel|Ricardo/i.test(v.name))
+       || vs.find(v=>CFG.VOICE.test(v.lang)) || vs[0];
+}
+speechSynthesis.onvoiceschanged = pickVoice; pickVoice();
+
+const says = document.getElementById('says');
+function show(txt){ says.textContent = txt; says.classList.add('on'); }
+function hide(){ says.classList.remove('on'); }
+
+function speak(text){
+  return new Promise(res=>{
+    setMode('speaking'); show(text);
+    const u = new SpeechSynthesisUtterance(text);
+    u.voice = voice; u.lang='pt-BR'; u.pitch=CFG.PITCH; u.rate=CFG.RATE;
+    const pump = setInterval(()=>{ S.energy = 0.4 + Math.random()*0.6; }, 90);
+    u.onend = u.onerror = ()=>{
+      clearInterval(pump); S.energy = 0;
+      setMode('idle'); setTimeout(hide, 2600); res();
+    };
+    speechSynthesis.cancel();
+    speechSynthesis.speak(u);
+  });
+}
+
+/* ============ MONITORAMENTO DO PC ============ */
+const statsEl = document.getElementById('stats');
+let lastStats = null;      // último JSON cru vindo do agente
+let statsText = '';        // resumo em texto pra mandar como contexto pro Gemini
+let statsOk = false;
+
+function fmtTemp(t){ return (t===null || t===undefined) ? '--' : `${t.toFixed(0)}°C`; }
+
+function renderStatsHud(s){
+  statsEl.innerHTML =
+    `<span>CPU ${s.cpu.percent.toFixed(0)}% · ${fmtTemp(s.cpu.temp_c)}</span>` +
+    `<span>RAM ${s.ram.percent.toFixed(0)}% (${s.ram.used_gb}/${s.ram.total_gb}GB)</span>` +
+    `<span>DISCO ${s.disk.percent.toFixed(0)}%</span>` +
+    (s.gpu.temp_c!=null ? `<span>GPU ${fmtTemp(s.gpu.temp_c)}</span>` : '');
+}
+
+function buildStatsText(s){
+  const parts = [
+    `CPU em ${s.cpu.percent.toFixed(0)}%` + (s.cpu.temp_c!=null ? ` a ${fmtTemp(s.cpu.temp_c)}` : ' (temperatura indisponível)'),
+    `RAM em ${s.ram.percent.toFixed(0)}% (${s.ram.used_gb}GB de ${s.ram.total_gb}GB usados)`,
+    `Disco em ${s.disk.percent.toFixed(0)}%`
+  ];
+  if (s.gpu.temp_c!=null) parts.push(`GPU a ${fmtTemp(s.gpu.temp_c)}`);
+  if (s.battery.percent!=null) parts.push(`Bateria em ${s.battery.percent.toFixed(0)}%${s.battery.plugged?' (carregando)':''}`);
+  return parts.join(', ') + '.';
+}
+
+async function pollStats(){
+  try{
+    const r = await fetch(CFG.AGENT_URL);
+    const s = await r.json();
+    lastStats = s; statsOk = true;
+    renderStatsHud(s);
+    statsText = buildStatsText(s);
+  }catch(e){
+    statsOk = false;
+    statsEl.innerHTML = '<span style="opacity:.6">agente offline</span>';
+  }
+}
+if (CFG.AGENT_URL){
+  pollStats();
+  setInterval(pollStats, CFG.AGENT_POLL_MS);
+}
+
+/* ============ CÉREBRO ============ */
+async function think(msg){
+  setMode('thinking');
+  if(!CFG.API_URL){
+    await new Promise(r=>setTimeout(r,900));
+    return `Recebi: "${msg}". Configure a API_URL, Senhor, e eu respondo de verdade.`;
+  }
+  try{
+    const r = await fetch(CFG.API_URL,{
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({
+        message: msg,
+        // manda o resumo do PC como contexto; o Gemini só usa se for relevante
+        context: statsOk ? `Dados atuais do PC do usuário: ${statsText}` : ''
+      })
+    });
+    const d = await r.json();
+    return d.reply || d.response || d.text || 'Sem resposta, Senhor.';
+  }catch(e){
+    return 'Não consegui alcançar o servidor, Senhor.';
+  }
+}
+
+/* ============ ESCUTA (STT) ============ */
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+const micBtn = document.getElementById('mic');
+const wakeBtn = document.getElementById('wake');
+let wakeOn = false, wakeRec = null, busy = false;
+
+function listenOnce(){
+  if(!SR) return show('Navegador sem suporte a voz. Use o Chrome, Senhor.');
+  if(busy) return;
+  busy = true;
+  const r = new SR();
+  r.lang='pt-BR'; r.interimResults=false; r.maxAlternatives=1;
+  setMode('listening'); micBtn.classList.add('live'); show('Escutando...');
+  r.onresult = async ev=>{
+    const txt = ev.results[0][0].transcript;
+    show('« ' + txt + ' »');
+    const reply = await think(txt);
+    await speak(reply);
+  };
+  r.onerror = ()=>{ setMode('idle'); show('Não ouvi bem, Senhor.'); setTimeout(hide,2000); };
+  r.onend   = ()=>{ busy=false; micBtn.classList.remove('live');
+                    if(S.mode==='listening') setMode('idle'); };
+  r.start();
+}
+micBtn.onclick = listenOnce;
+
+/* --- wake word contínua (heurística, sem lib externa) --- */
+function startWake(){
+  if(!SR) return;
+  wakeRec = new SR();
+  wakeRec.lang='pt-BR'; wakeRec.continuous=true; wakeRec.interimResults=true;
+  wakeRec.onresult = ev=>{
+    if(busy || S.mode!=='idle') return;
+    const heard = ev.results[ev.results.length-1][0].transcript.toLowerCase().trim();
+    if(CFG.WAKES.some(w=>heard.includes(w))){
+      wakeRec.stop();
+      blink(120);
+      speechSynthesis.cancel();
+      setTimeout(listenOnce, 260);
+    }
+  };
+  wakeRec.onend = ()=>{ if(wakeOn) setTimeout(startWake, 400); }; // auto-reinício
+  try{ wakeRec.start(); }catch(e){}
+}
+wakeBtn.onclick = ()=>{
+  wakeOn = !wakeOn;
+  wakeBtn.textContent = 'Wake: ' + (wakeOn?'ON':'OFF');
+  wakeBtn.classList.toggle('live', wakeOn);
+  if(wakeOn){ startWake(); speak('Às suas ordens, Senhor.'); }
+  else if(wakeRec){ wakeRec.onend=null; wakeRec.stop(); }
+};
+
+/* ============ TELA ACESA ============ */
+(async()=>{ try{ await navigator.wakeLock.request('screen'); }catch(e){} })();
+document.addEventListener('visibilitychange', async ()=>{
+  if(document.visibilityState==='visible'){
+    try{ await navigator.wakeLock.request('screen'); }catch(e){}
+  }
+});
+</script>
+</body>
+</html>
